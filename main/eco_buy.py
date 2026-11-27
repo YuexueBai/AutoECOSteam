@@ -96,7 +96,7 @@ def chunks(items: List[T], size: int) -> Iterable[List[T]]:
 def group_by(items: Iterable[Mapping[str, Any]], key: str) -> Dict[str, List[Any]]:
     grouped: Dict[str, List[Any]] = {}
     for item in items:
-        grouped.setdefault(str(item.get(key) or ""), []).append(item)
+        grouped.setdefault(item[key], []).append(item)
     return grouped
 
 
@@ -258,10 +258,33 @@ def build_settings(args: argparse.Namespace) -> Settings:
 # 求购单、市场行情和 Steam 绑定账号查询
 # ---------------------------------------------------------------------------
 
+def normalise_order(
+    raw: Mapping[str, Any], game_id: str
+) -> Optional[Dict[str, Any]]:
+    """接口数据进入内部逻辑前只转换一次；缺少 PurchaseId 的行无法跟踪，丢弃。"""
+    purchase_id = str(raw.get("PurchaseId") or "")
+    if not purchase_id:
+        return None
+    return {
+        **raw,
+        "PurchaseId": purchase_id,
+        "GameId": str(raw.get("GameId") or game_id),
+        "HashName": str(raw.get("HashName") or ""),
+        "State": as_int(raw.get("State"), -1),
+        "CurCount": as_int(raw.get("CurCount"), 0),
+        "TotalCount": as_int(raw.get("TotalCount") or raw.get("Count"), 0),
+        "UnitPrice": as_decimal(raw.get("UnitPrice")),
+        "SteamId": str(raw.get("SteamId") or ""),
+        "WearMin": as_decimal(raw.get("WearMin"), Decimal(-1)),
+        "WearMax": as_decimal(raw.get("WearMax"), Decimal(-1)),
+        "Style": as_int(raw.get("Style"), 0),
+    }
+
+
 def fetch_my_orders(
     client: ECOSteamClient, game_ids: Iterable[str]
 ) -> List[Dict[str, Any]]:
-    """分页读取自己发布的全部求购单，并补上 GameId。"""
+    """分页读取自己发布的全部求购单，并转成内部字段类型。"""
     orders: List[Dict[str, Any]] = []
     for game_id in game_ids:
         page_index = 1
@@ -270,9 +293,9 @@ def fetch_my_orders(
                 game_id=game_id, page_index=page_index, page_size=100
             )
             for item in page.items:
-                order = dict(item)
-                order["GameId"] = str(order.get("GameId") or game_id)
-                orders.append(order)
+                order = normalise_order(item, game_id)
+                if order is not None:
+                    orders.append(order)
             if page_index * page.page_size >= page.total_record or not page.items:
                 break
             page_index += 1
@@ -314,9 +337,7 @@ def trade_link_for(
 
 def is_restricted(bid: Mapping[str, Any]) -> bool:
     """BuyByHashName 无法遵守磨损 / 款式限制，这类求购单不主动扫货。"""
-    low = as_decimal(bid.get("WearMin"), Decimal(-1))
-    high = as_decimal(bid.get("WearMax"), Decimal(-1))
-    return low > 0 or 0 < high < 1 or as_int(bid.get("Style"), 0) != 0
+    return bid["WearMin"] > 0 or 0 < bid["WearMax"] < 1 or bid["Style"] != 0
 
 
 # ---------------------------------------------------------------------------
@@ -379,9 +400,9 @@ def batch_done(batch: Mapping[str, Any]) -> bool:
 def pending_count(batches: List[Mapping[str, Any]], purchase_id: str) -> int:
     """未核对批次最多可能买到的件数（控制台“待确认”）。"""
     return sum(
-        as_int(batch.get("max_count"), 0)
+        batch["max_count"]
         for batch in batches
-        if str(batch["purchase_id"]) == purchase_id and not batch.get("resolved")
+        if batch["purchase_id"] == purchase_id and not batch["resolved"]
     )
 
 
@@ -391,10 +412,10 @@ def held_count(batches: List[Mapping[str, Any]], purchase_id: str) -> int:
     """
     held = 0
     for batch in batches:
-        if str(batch["purchase_id"]) != purchase_id:
+        if batch["purchase_id"] != purchase_id:
             continue
-        if not batch.get("resolved"):
-            held += as_int(batch.get("max_count"), 0)
+        if not batch["resolved"]:
+            held += batch["max_count"]
         else:
             held += sum(
                 1
@@ -472,8 +493,8 @@ class HistoryStore:
         self._dirty = False
 
     def add(self, entry: Dict[str, Any]) -> None:
-        order_num = str(entry.get("order_num") or "")
-        if not order_num or order_num in self._order_nums:
+        order_num = entry["order_num"]
+        if order_num in self._order_nums:
             return
         self._order_nums.add(order_num)
         if not self.live:
@@ -498,7 +519,7 @@ class StatusReporter:
         self, *, live: bool, whitelist: Iterable[str], interval: float
     ) -> None:
         self.live = live
-        self.whitelist: Set[str] = set(whitelist or ())
+        self.whitelist: Set[str] = set(whitelist)
         self.interval = interval
         self._last = 0.0
         self._last_idle = 0.0
@@ -516,7 +537,7 @@ class StatusReporter:
         visible = [
             order
             for order in orders
-            if not self.whitelist or str(order.get("HashName")) in self.whitelist
+            if not self.whitelist or order["HashName"] in self.whitelist
         ]
         if not visible:
             if now - self._last_idle > 600:
@@ -530,22 +551,18 @@ class StatusReporter:
             f"📊 实时状态汇总 [{time.strftime('%H:%M:%S')}]"
             + ("" if self.live else "（演练）")
         )
-        for order in sorted(visible, key=lambda item: str(item.get("HashName"))):
-            total = as_int(order.get("TotalCount") or order.get("Count"), 0)
-            remaining = as_int(order.get("CurCount"), 0)
+        for order in sorted(visible, key=lambda item: item["HashName"]):
+            total = order["TotalCount"]
+            remaining = order["CurCount"]
             bought = max(total - remaining, 0)
-            pending = pending_count(
-                batches, str(order.get("PurchaseId"))
-            )
+            pending = pending_count(batches, order["PurchaseId"])
             filled = min(10, int(bought / total * 10)) if total else 0
             bar = "█" * filled + "░" * (10 - filled)
-            state = states.get(
-                as_int(order.get("State"), -1), f"状态{order.get('State')}"
-            )
+            state = states.get(order["State"], f"状态{order['State']}")
             print(
-                f"{order.get('HashName')} | {state} {bar} {bought}/{total}"
+                f"{order['HashName']} | {state} {bar} {bought}/{total}"
                 f" | 剩余 {remaining} | 待确认 {pending}"
-                f" | 求购价 {yuan(as_decimal(order.get('UnitPrice')))}"
+                f" | 求购价 {yuan(order['UnitPrice'])}"
             )
         print("=" * 78 + "\n")
 
@@ -613,27 +630,25 @@ class AutoBuy:
         """对满足条件的求购单提交 BuyByHashName 批次。"""
         active: List[Dict[str, Any]] = []
         for order in orders:
-            if as_int(order.get("State"), -1) != 1:
+            if order["State"] != 1:
                 continue
-            purchase_id = str(order.get("PurchaseId") or "")
-            if not purchase_id:
+            purchase_id = order["PurchaseId"]
+            if self.whitelist and order["HashName"] not in self.whitelist:
                 continue
-            if self.whitelist and str(order.get("HashName")) not in self.whitelist:
-                continue
-            if as_int(order.get("CurCount"), 0) <= 0:
+            if order["CurCount"] <= 0:
                 self._stop_fulfilled(order)
                 continue
             if is_restricted(order):
                 log.debug(
                     "%s（%s）限制了磨损/款式，跳过",
-                    order.get("HashName"), purchase_id,
+                    order["HashName"], purchase_id,
                 )
                 continue
             held = held_count(self.batches, purchase_id)
-            if as_int(order.get("CurCount"), 0) - held <= 0:
+            if order["CurCount"] - held <= 0:
                 log.debug(
                     "%s（%s）剩余额度 %s 已被待核对批次预占，稍后继续",
-                    order.get("HashName"), purchase_id, held,
+                    order["HashName"], purchase_id, held,
                 )
                 continue
             active.append(order)
@@ -644,16 +659,16 @@ class AutoBuy:
         budget = self.client.get_wallet_balance().money
 
         for game_id, game_orders in group_by(active, "GameId").items():
-            names = sorted({str(order.get("HashName")) for order in game_orders})
+            names = sorted({order["HashName"] for order in game_orders})
             market: Dict[str, Dict[str, Any]] = {}
             for chunk in chunks(names, 100):
                 market.update(self.client.get_market_prices(chunk, game_id=game_id))
 
             for order in sorted(
-                game_orders, key=lambda item: as_decimal(item.get("UnitPrice"))
+                game_orders, key=lambda item: item["UnitPrice"]
             ):
-                purchase_id = str(order["PurchaseId"])
-                name = str(order.get("HashName"))
+                purchase_id = order["PurchaseId"]
+                name = order["HashName"]
 
                 info = market.get(name)
                 if not info:
@@ -662,10 +677,10 @@ class AutoBuy:
                 if lowest <= 0:
                     continue
 
-                unit_price = as_decimal(order.get("UnitPrice"))
+                unit_price = order["UnitPrice"]
                 if unit_price <= 0:
                     log.warning(
-                        "%s | 求购价无效（%s），跳过", name, order.get("UnitPrice")
+                        "%s | 求购价无效（%s），跳过", name, unit_price
                     )
                     continue
                 target = (unit_price + self.price_step).quantize(Decimal("0.01"))
@@ -680,13 +695,13 @@ class AutoBuy:
                         name, unit_price, highest_bid,
                     )
 
-                remaining = as_int(order.get("CurCount"), 0) - held_count(
+                remaining = order["CurCount"] - held_count(
                     self.batches, purchase_id
                 )
                 count = min(
                     remaining,
                     self.batch_size,
-                    int(budget / target) if target > 0 else 0,
+                    int(budget / target),
                 )
                 if count < 1:
                     log.debug("%s | 主钱包余额不足，跳过（余额 %s）", name, budget)
@@ -700,7 +715,7 @@ class AutoBuy:
                     budget -= count * target
                     continue
 
-                steam_id = str(order.get("SteamId") or "")
+                steam_id = order["SteamId"]
                 try:
                     trade_link = trade_link_for(
                         self.client, self._trade_links, steam_id
@@ -753,16 +768,16 @@ class AutoBuy:
 
     def _stop_fulfilled(self, order: Mapping[str, Any]) -> None:
         """求购数量已买满，撤单（正常情况下 ECO 也会自动结束）。"""
-        purchase_id = str(order.get("PurchaseId"))
+        purchase_id = order["PurchaseId"]
         if purchase_id in self._stopped:
             return
         self._stopped.add(purchase_id)
         if not self.live:
-            log.info("[dry run] 求购 %s %s 已满，将撤单", purchase_id, order.get("HashName"))
+            log.info("[dry run] 求购 %s %s 已满，将撤单", purchase_id, order["HashName"])
             return
         try:
             self.client.stop_purchase(purchase_id)
-            log.info("求购 %s %s 已满，自动撤单", purchase_id, order.get("HashName"))
+            log.info("求购 %s %s 已满，自动撤单", purchase_id, order["HashName"])
         except ECOSteamAPIError as exc:
             self._stopped.discard(purchase_id)
             log.warning("撤销求购 %s 失败: %s", purchase_id, exc)
@@ -801,7 +816,7 @@ class AutoBuy:
                         batch["verify"] = False
                         dirty = True
                     if not batch["resolved"]:
-                        if found or now - as_int(batch["created_at"], now) >= self.resolve_after:
+                        if found or now - batch["created_at"] >= self.resolve_after:
                             batch["resolved"] = True
                             dirty = True
 
@@ -813,14 +828,14 @@ class AutoBuy:
                     continue
                 if not record.get("reserved") and state not in (UNPAID, CANCELLED):
                     group = groups.setdefault(
-                        str(batch["purchase_id"]),
+                        batch["purchase_id"],
                         {"batch": batch, "reserve": [], "refill": [], "record": []},
                     )
                     group["reserve"].append((batch, order_num))
                     group["record"].append((batch, order_num, record))
                 elif record.get("reserved") and not record.get("refilled") and state == CANCELLED:
                     group = groups.setdefault(
-                        str(batch["purchase_id"]),
+                        batch["purchase_id"],
                         {"batch": batch, "reserve": [], "refill": [], "record": []},
                     )
                     group["refill"].append((batch, order_num))
@@ -878,7 +893,7 @@ class AutoBuy:
         self, purchase_id: str, delta: int, batch: Mapping[str, Any]
     ) -> str:
         """把求购单的剩余数量调整 delta，必要时撤单或按原价重新发布。"""
-        current = fetch_purchase(self.client, purchase_id, str(batch["game_id"]))
+        current = fetch_purchase(self.client, purchase_id, batch["game_id"])
         if current is not None:
             count = as_int(current.get("CurCount"), 0) + delta
             if count >= 1:
@@ -894,11 +909,11 @@ class AutoBuy:
 
         if delta > 0:
             published = self.client.publish_purchase(
-                str(batch["hash_name"]),
-                Decimal(str(batch["unit_price"])),
+                batch["hash_name"],
+                Decimal(batch["unit_price"]),
                 delta,
-                game_id=str(batch["game_id"]),
-                steam_id=str(batch["steam_id"]),
+                game_id=batch["game_id"],
+                steam_id=batch["steam_id"],
             )
             new_id = str(published["PurchaseId"])
             log.info(
@@ -912,7 +927,7 @@ class AutoBuy:
 
     def _replace_purchase_id(self, old_id: str, new_id: str) -> None:
         for batch in self.batches:
-            if str(batch["purchase_id"]) == old_id:
+            if batch["purchase_id"] == old_id:
                 batch["purchase_id"] = new_id
 
     def _record_order(
