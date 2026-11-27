@@ -38,14 +38,14 @@ from __future__ import annotations
 import argparse
 import json
 import logging
-import os
 import sys
 import time
 import uuid
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Mapping, Optional, Set, Tuple, TypeVar
+from typing import Any, TypeVar
 
 # 本文件在 main/ 目录下，配置和 service 包都在项目根目录。
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -66,7 +66,7 @@ STATE_FILE = PROJECT_ROOT / "pending_batches.json"
 TEST_MODE = True
 
 # 业务默认值（原 config/auto_buy.json 的默认内容）
-GAME_IDS: Tuple[str, ...] = ("730",)
+GAME_IDS: tuple[str, ...] = ("730",)
 WHITELIST: frozenset[str] = frozenset()
 PRICE_STEP = Decimal("0.01")
 BATCH_SIZE = 50
@@ -87,14 +87,14 @@ T = TypeVar("T")
 # 通用小工具
 # ---------------------------------------------------------------------------
 
-def chunks(items: List[T], size: int) -> Iterable[List[T]]:
+def chunks(items: list[T], size: int) -> Iterable[list[T]]:
     """按固定大小切分列表（API 单次最多 100 个名字 / 商户号）。"""
     for start in range(0, len(items), size):
         yield items[start:start + size]
 
 
-def group_by(items: Iterable[Mapping[str, Any]], key: str) -> Dict[str, List[Any]]:
-    grouped: Dict[str, List[Any]] = {}
+def group_by(items: Iterable[Mapping[str, Any]], key: str) -> dict[str, list[Any]]:
+    grouped: dict[str, list[Any]] = {}
     for item in items:
         grouped.setdefault(item[key], []).append(item)
     return grouped
@@ -146,7 +146,7 @@ def write_json(path: Path, data: Any) -> None:
         json.dumps(data, ensure_ascii=False, indent=2, default=str),
         encoding="utf-8",
     )
-    os.replace(tmp, path)
+    tmp.replace(path)
 
 
 # ---------------------------------------------------------------------------
@@ -158,7 +158,7 @@ class Settings:
     """一次运行的全部配置。"""
 
     live: bool = False
-    game_ids: Tuple[str, ...] = GAME_IDS
+    game_ids: tuple[str, ...] = GAME_IDS
     whitelist: frozenset[str] = WHITELIST
     price_step: Decimal = PRICE_STEP
     batch_size: int = BATCH_SIZE
@@ -168,21 +168,21 @@ class Settings:
     max_failures: int = MAX_FAILURES
 
 
-def _game_ids(value: Optional[List[str]]) -> Tuple[str, ...]:
-    items = list(GAME_IDS) if not value else value
+def _game_ids(value: list[str] | None) -> tuple[str, ...]:
+    items = value or list(GAME_IDS)
     result = tuple(str(item).strip() for item in items if str(item).strip())
     if not result:
         raise ValueError("game_ids 必须是非空数组")
     return result
 
 
-def _whitelist(value: Optional[str]) -> frozenset[str]:
+def _whitelist(value: str | None) -> frozenset[str]:
     if value is None:
         return WHITELIST
     return frozenset(item.strip() for item in value.split(",") if item.strip())
 
 
-def _price_step(value: Optional[Decimal]) -> Decimal:
+def _price_step(value: Decimal | None) -> Decimal:
     try:
         step = PRICE_STEP if value is None else Decimal(str(value))
     except (InvalidOperation, ValueError) as exc:
@@ -260,7 +260,7 @@ def build_settings(args: argparse.Namespace) -> Settings:
 
 def normalise_order(
     raw: Mapping[str, Any], game_id: str
-) -> Optional[Dict[str, Any]]:
+) -> dict[str, Any] | None:
     """接口数据进入内部逻辑前只转换一次；缺少 PurchaseId 的行无法跟踪，丢弃。"""
     purchase_id = str(raw.get("PurchaseId") or "")
     if not purchase_id:
@@ -283,9 +283,9 @@ def normalise_order(
 
 def fetch_my_orders(
     client: ECOSteamClient, game_ids: Iterable[str]
-) -> List[Dict[str, Any]]:
+) -> list[dict[str, Any]]:
     """分页读取自己发布的全部求购单，并转成内部字段类型。"""
-    orders: List[Dict[str, Any]] = []
+    orders: list[dict[str, Any]] = []
     for game_id in game_ids:
         page_index = 1
         while True:
@@ -304,7 +304,7 @@ def fetch_my_orders(
 
 def fetch_purchase(
     client: ECOSteamClient, purchase_id: str, game_id: str
-) -> Optional[Dict[str, Any]]:
+) -> dict[str, Any] | None:
     """按 PurchaseId 精确读取一张求购单；已撤单/不存在时返回 None。"""
     page = client.list_my_purchase_goods(
         game_id=game_id, purchase_id=purchase_id, page_size=100
@@ -320,7 +320,7 @@ def fetch_purchase(
 
 
 def trade_link_for(
-    client: ECOSteamClient, cache: Dict[str, str], steam_id: str
+    client: ECOSteamClient, cache: dict[str, str], steam_id: str
 ) -> str:
     """查询并缓存 Steam 账号绑定的 Trade URL。"""
     if not steam_id:
@@ -344,7 +344,7 @@ def is_restricted(bid: Mapping[str, Any]) -> bool:
 # 批次状态模型、核对规则和额度计算
 # ---------------------------------------------------------------------------
 
-def normalise_batch(raw: Mapping[str, Any]) -> Dict[str, Any]:
+def normalise_batch(raw: Mapping[str, Any]) -> dict[str, Any]:
     """把 pending_batches.json 里的一条记录补全为稳定结构。"""
     orders = raw.get("orders")
     if not isinstance(orders, dict):
@@ -397,7 +397,7 @@ def batch_done(batch: Mapping[str, Any]) -> bool:
     )
 
 
-def pending_count(batches: List[Mapping[str, Any]], purchase_id: str) -> int:
+def pending_count(batches: list[Mapping[str, Any]], purchase_id: str) -> int:
     """未核对批次最多可能买到的件数（控制台“待确认”）。"""
     return sum(
         batch["max_count"]
@@ -406,7 +406,7 @@ def pending_count(batches: List[Mapping[str, Any]], purchase_id: str) -> int:
     )
 
 
-def held_count(batches: List[Mapping[str, Any]], purchase_id: str) -> int:
+def held_count(batches: list[Mapping[str, Any]], purchase_id: str) -> int:
     """已被本程序买入、但还未体现在 CurCount 里的件数。
     未核对的批次按 max_count 预占；已查到成交但扣减求购数量失败的单子继续预占，避免下轮重复超买。
     """
@@ -426,7 +426,7 @@ def held_count(batches: List[Mapping[str, Any]], purchase_id: str) -> int:
     return held
 
 
-def merge_status(batch: Dict[str, Any], status: Mapping[str, Any]) -> bool:
+def merge_status(batch: dict[str, Any], status: Mapping[str, Any]) -> bool:
     """把 query_order_status 返回的一单合并进批次，返回是否有变化。"""
     order_num = str(status.get("OrderNum") or "")
     if not order_num:
@@ -462,7 +462,7 @@ class BatchStore:
         batches = raw.get("batches", []) if isinstance(raw, dict) else raw
         if not isinstance(batches, list):
             raise RuntimeError(f"{self.path} 格式不正确，应包含 batches 数组")
-        self.batches: List[Dict[str, Any]] = [
+        self.batches: list[dict[str, Any]] = [
             batch
             for batch in (
                 normalise_batch(item) for item in batches if isinstance(item, dict)
@@ -484,7 +484,7 @@ class HistoryStore:
         data = load_json(self.path, [])
         if not isinstance(data, list):
             raise RuntimeError(f"{self.path} 应为 JSON 数组")
-        self.entries: List[Dict[str, Any]] = [
+        self.entries: list[dict[str, Any]] = [
             item for item in data if isinstance(item, dict)
         ]
         self._order_nums = {
@@ -492,7 +492,7 @@ class HistoryStore:
         }
         self._dirty = False
 
-    def add(self, entry: Dict[str, Any]) -> None:
+    def add(self, entry: dict[str, Any]) -> None:
         order_num = entry["order_num"]
         if order_num in self._order_nums:
             return
@@ -519,15 +519,15 @@ class StatusReporter:
         self, *, live: bool, whitelist: Iterable[str], interval: float
     ) -> None:
         self.live = live
-        self.whitelist: Set[str] = set(whitelist)
+        self.whitelist: set[str] = set(whitelist)
         self.interval = interval
         self._last = 0.0
         self._last_idle = 0.0
 
     def maybe_print(
         self,
-        orders: List[Mapping[str, Any]],
-        batches: List[Mapping[str, Any]],
+        orders: list[Mapping[str, Any]],
+        batches: list[Mapping[str, Any]],
     ) -> None:
         now = time.time()
         if now - self._last < self.interval:
@@ -604,11 +604,11 @@ class AutoBuy:
             whitelist=settings.whitelist,
             interval=settings.summary_interval,
         )
-        self._trade_links: Dict[str, str] = {}
-        self._stopped: Set[str] = set()
+        self._trade_links: dict[str, str] = {}
+        self._stopped: set[str] = set()
 
     @property
-    def batches(self) -> List[Dict[str, Any]]:
+    def batches(self) -> list[dict[str, Any]]:
         return self.store.batches
 
     # ------------------------------------------------------------------ 主循环
@@ -626,9 +626,21 @@ class AutoBuy:
 
     # ---------------------------------------------------------------- 扫货逻辑
 
-    def snipe(self, orders: List[Dict[str, Any]]) -> None:
+    def snipe(self, orders: list[dict[str, Any]]) -> None:
         """对满足条件的求购单提交 BuyByHashName 批次。"""
-        active: List[Dict[str, Any]] = []
+        active = self._active_orders(orders)
+        if not active:
+            return
+
+        budget = self.client.get_wallet_balance().money
+        for game_id, game_orders in group_by(active, "GameId").items():
+            market = self._market_for(game_orders, game_id)
+            for order in sorted(game_orders, key=lambda item: item["UnitPrice"]):
+                budget = self._try_buy(order, market, budget)
+
+    def _active_orders(self, orders: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
+        """筛出可扫货的求购单；已买满的直接撤单。"""
+        active: list[dict[str, Any]] = []
         for order in orders:
             if order["State"] != 1:
                 continue
@@ -652,119 +664,129 @@ class AutoBuy:
                 )
                 continue
             active.append(order)
+        return active
 
-        if not active:
-            return
+    def _market_for(
+        self, game_orders: list[dict[str, Any]], game_id: str
+    ) -> dict[str, dict[str, Any]]:
+        """批量取一组求购单的行情（接口单次最多 100 个名字）。"""
+        names = sorted({order["HashName"] for order in game_orders})
+        market: dict[str, dict[str, Any]] = {}
+        for chunk in chunks(names, 100):
+            market.update(self.client.get_market_prices(chunk, game_id=game_id))
+        return market
 
-        budget = self.client.get_wallet_balance().money
+    def _try_buy(
+        self,
+        order: dict[str, Any],
+        market: Mapping[str, dict[str, Any]],
+        budget: Decimal,
+    ) -> Decimal:
+        """对一张求购单比价，能买则买一批，返回扣减后的钱包预算。"""
+        name = order["HashName"]
+        info = market.get(name)
+        lowest = as_decimal(info.get("MinPrice")) if info else Decimal(0)
+        if lowest <= 0:
+            return budget
 
-        for game_id, game_orders in group_by(active, "GameId").items():
-            names = sorted({order["HashName"] for order in game_orders})
-            market: Dict[str, Dict[str, Any]] = {}
-            for chunk in chunks(names, 100):
-                market.update(self.client.get_market_prices(chunk, game_id=game_id))
+        unit_price = order["UnitPrice"]
+        if unit_price <= 0:
+            log.warning("%s | 求购价无效（%s），跳过", name, unit_price)
+            return budget
+        target = (unit_price + self.price_step).quantize(Decimal("0.01"))
+        if lowest > target:
+            log.debug("%s | 最低售价 %s > 目标价 %s", name, lowest, target)
+            return budget
 
-            for order in sorted(
-                game_orders, key=lambda item: item["UnitPrice"]
-            ):
-                purchase_id = order["PurchaseId"]
-                name = order["HashName"]
+        highest_bid = as_decimal(info.get("QGMaxPrice"))
+        if highest_bid > unit_price:
+            log.debug(
+                "%s | 求购价 %s 低于市场最高求购 %s",
+                name, unit_price, highest_bid,
+            )
 
-                info = market.get(name)
-                if not info:
-                    continue
-                lowest = as_decimal(info.get("MinPrice"))
-                if lowest <= 0:
-                    continue
+        count = self._buy_count(order, target, budget)
+        if count < 1:
+            log.debug("%s | 主钱包余额不足，跳过（余额 %s）", name, budget)
+            return budget
+        if not self.live:
+            log.info(
+                "[dry run] 将买入 %s x%d，限价 ≤ %s（最低寄售 %s，求购 %s）",
+                name, count, target, lowest, unit_price,
+            )
+            return budget - count * target
+        return self._buy_live(order, target, count, budget)
 
-                unit_price = order["UnitPrice"]
-                if unit_price <= 0:
-                    log.warning(
-                        "%s | 求购价无效（%s），跳过", name, unit_price
-                    )
-                    continue
-                target = (unit_price + self.price_step).quantize(Decimal("0.01"))
-                if lowest > target:
-                    log.debug("%s | 最低售价 %s > 目标价 %s", name, lowest, target)
-                    continue
+    def _buy_count(
+        self, order: Mapping[str, Any], target: Decimal, budget: Decimal
+    ) -> int:
+        """本次最多买几件：剩余额度、单批上限和钱包余额取最小。"""
+        remaining = order["CurCount"] - held_count(
+            self.batches, order["PurchaseId"]
+        )
+        return min(remaining, self.batch_size, int(budget / target))
 
-                highest_bid = as_decimal(info.get("QGMaxPrice"))
-                if highest_bid > unit_price:
-                    log.debug(
-                        "%s | 求购价 %s 低于市场最高求购 %s",
-                        name, unit_price, highest_bid,
-                    )
+    def _buy_live(
+        self,
+        order: Mapping[str, Any],
+        target: Decimal,
+        count: int,
+        budget: Decimal,
+    ) -> Decimal:
+        """实盘提交一批 BuyByHashName；先落盘批次再下单。"""
+        name = order["HashName"]
+        purchase_id = order["PurchaseId"]
+        steam_id = order["SteamId"]
+        try:
+            trade_link = trade_link_for(
+                self.client, self._trade_links, steam_id
+            )
+        except ECOSteamAPIError as exc:
+            log.warning("%s | 获取 Trade URL 失败: %s", name, exc)
+            return budget
 
-                remaining = order["CurCount"] - held_count(
-                    self.batches, purchase_id
-                )
-                count = min(
-                    remaining,
-                    self.batch_size,
-                    int(budget / target),
-                )
-                if count < 1:
-                    log.debug("%s | 主钱包余额不足，跳过（余额 %s）", name, budget)
-                    continue
+        merchant_no = f"AB{int(time.time())}{uuid.uuid4().hex[:16]}"
+        batch = {
+            "merchant_no": merchant_no,
+            "purchase_id": purchase_id,
+            "steam_id": steam_id,
+            "game_id": order["GameId"],
+            "hash_name": name,
+            "unit_price": str(order["UnitPrice"]),
+            "max_price": str(target),
+            "max_count": count,
+            "created_at": int(time.time()),
+            "resolved": False,
+            "verify": False,
+            "orders": {},
+        }
+        # 先落盘再下单：即使请求超时，重启后也能按 MerchantNo 核对。
+        self.batches.append(batch)
+        self.store.save()
 
-                if not self.live:
-                    log.info(
-                        "[dry run] 将买入 %s x%d，限价 ≤ %s（最低寄售 %s，求购 %s）",
-                        name, count, target, lowest, unit_price,
-                    )
-                    budget -= count * target
-                    continue
-
-                steam_id = order["SteamId"]
-                try:
-                    trade_link = trade_link_for(
-                        self.client, self._trade_links, steam_id
-                    )
-                except ECOSteamAPIError as exc:
-                    log.warning("%s | 获取 Trade URL 失败: %s", name, exc)
-                    continue
-
-                merchant_no = f"AB{int(time.time())}{uuid.uuid4().hex[:16]}"
-                batch = {
-                    "merchant_no": merchant_no,
-                    "purchase_id": purchase_id,
-                    "steam_id": steam_id,
-                    "game_id": game_id,
-                    "hash_name": name,
-                    "unit_price": str(unit_price),
-                    "max_price": str(target),
-                    "max_count": count,
-                    "created_at": int(time.time()),
-                    "resolved": False,
-                    "verify": False,
-                    "orders": {},
-                }
-                # 先落盘再下单：即使请求超时，重启后也能按 MerchantNo 核对。
-                self.batches.append(batch)
+        try:
+            result = self.client.buy_by_hash_name(
+                name, target, count, trade_link, merchant_no,
+                game_id=order["GameId"],
+            )
+            paid = result.get("PaymentPrice")
+            log.info(
+                "✨ 已提交扫货 %s x%d ≤ %s，批次 %s%s",
+                name, count, target, merchant_no,
+                f"，支付 {as_decimal(paid)}" if paid is not None else "",
+            )
+        except ECOSteamAPIError as exc:
+            log.warning(
+                "批次 %s（%s x%d ≤ %s）结果待核对: %s",
+                merchant_no, name, count, target, exc,
+            )
+            if exc.result_code is not None:
+                # 业务错误（最常见的是 7005 已无可买寄售）：释放预占额度，
+                # 但下轮仍按 MerchantNo 核对一次，避免漏算已创建的订单。
+                batch["resolved"] = True
+                batch["verify"] = True
                 self.store.save()
-
-                try:
-                    result = self.client.buy_by_hash_name(
-                        name, target, count, trade_link, merchant_no, game_id=game_id
-                    )
-                    paid = result.get("PaymentPrice")
-                    log.info(
-                        "✨ 已提交扫货 %s x%d ≤ %s，批次 %s%s",
-                        name, count, target, merchant_no,
-                        f"，支付 {as_decimal(paid)}" if paid is not None else "",
-                    )
-                except ECOSteamAPIError as exc:
-                    log.warning(
-                        "批次 %s（%s x%d ≤ %s）结果待核对: %s",
-                        merchant_no, name, count, target, exc,
-                    )
-                    if exc.result_code is not None:
-                        # 业务错误（最常见的是 7005 已无可买寄售）：释放预占额度，
-                        # 但下轮仍按 MerchantNo 核对一次，避免漏算已创建的订单。
-                        batch["resolved"] = True
-                        batch["verify"] = True
-                        self.store.save()
-                budget -= count * target
+        return budget - count * target
 
     def _stop_fulfilled(self, order: Mapping[str, Any]) -> None:
         """求购数量已买满，撤单（正常情况下 ECO 也会自动结束）。"""
@@ -786,99 +808,10 @@ class AutoBuy:
 
     def reconcile(self) -> None:
         """查询批次订单状态，按已付款 / 已取消调整对应求购数量。"""
-        now = int(time.time())
-        dirty = False
+        dirty = self._refresh_batches(int(time.time()))
 
-        pending = [batch for batch in self.batches if needs_status(batch)]
-        for game_id, batches in group_by(pending, "game_id").items():
-            for chunk in chunks(batches, 100):
-                try:
-                    statuses = self.client.query_order_status(
-                        merchant_nos=[batch["merchant_no"] for batch in chunk],
-                        game_id=game_id,
-                    )
-                except ECOSteamAPIError as exc:
-                    log.warning("查询批次状态失败（游戏 %s）: %s", game_id, exc)
-                    continue
-
-                by_merchant: Dict[str, List[Dict[str, Any]]] = {}
-                for status in statuses:
-                    by_merchant.setdefault(
-                        str(status.get("MerchantNo") or ""), []
-                    ).append(status)
-
-                for batch in chunk:
-                    found = by_merchant.get(batch["merchant_no"], [])
-                    for status in found:
-                        if merge_status(batch, status):
-                            dirty = True
-                    if batch.get("verify"):
-                        batch["verify"] = False
-                        dirty = True
-                    if not batch["resolved"]:
-                        if found or now - batch["created_at"] >= self.resolve_after:
-                            batch["resolved"] = True
-                            dirty = True
-
-        groups: Dict[str, Dict[str, Any]] = {}
-        for batch in self.batches:
-            for order_num, record in batch["orders"].items():
-                state = record.get("state")
-                if state is None:
-                    continue
-                if not record.get("reserved") and state not in (UNPAID, CANCELLED):
-                    group = groups.setdefault(
-                        batch["purchase_id"],
-                        {"batch": batch, "reserve": [], "refill": [], "record": []},
-                    )
-                    group["reserve"].append((batch, order_num))
-                    group["record"].append((batch, order_num, record))
-                elif record.get("reserved") and not record.get("refilled") and state == CANCELLED:
-                    group = groups.setdefault(
-                        batch["purchase_id"],
-                        {"batch": batch, "reserve": [], "refill": [], "record": []},
-                    )
-                    group["refill"].append((batch, order_num))
-
-        for purchase_id, group in groups.items():
-            reserve, refill = group["reserve"], group["refill"]
-            delta = len(refill) - len(reserve)
-            for batch, order_num, record in group["record"]:
-                self._record_order(batch, order_num, record)
-
-            if delta == 0:
-                for batch, order_num in reserve:
-                    batch["orders"][order_num]["reserved"] = True
-                for batch, order_num in refill:
-                    batch["orders"][order_num]["refilled"] = True
-                dirty = True
-                continue
-
-            if not self.live:
-                log.info(
-                    "[dry run] 求购 %s 数量将 %+d（新成交 %d，撤单回补 %d）",
-                    purchase_id, delta, len(reserve), len(refill),
-                )
-                for batch, order_num in reserve:
-                    batch["orders"][order_num]["reserved"] = True
-                for batch, order_num in refill:
-                    batch["orders"][order_num]["refilled"] = True
-                dirty = True
-                continue
-
-            try:
-                new_id = self._adjust_purchase(purchase_id, delta, group["batch"])
-            except ECOSteamAPIError as exc:
-                log.warning("调整求购 %s 数量失败，下轮重试: %s", purchase_id, exc)
-                continue
-
-            for batch, order_num in reserve:
-                batch["orders"][order_num]["reserved"] = True
-            for batch, order_num in refill:
-                batch["orders"][order_num]["refilled"] = True
-            dirty = True
-            if new_id != purchase_id:
-                self._replace_purchase_id(purchase_id, new_id)
+        for purchase_id, group in self._collect_adjustments().items():
+            dirty = self._apply_adjustments(purchase_id, group) or dirty
 
         kept = [batch for batch in self.batches if not batch_done(batch)]
         if len(kept) != len(self.batches):
@@ -888,6 +821,124 @@ class AutoBuy:
         if dirty:
             self.store.save()
         self.history.flush()
+
+    def _refresh_batches(self, now: int) -> bool:
+        """按 MerchantNo 查询待核对批次，把结果合并回批次。"""
+        dirty = False
+        pending = [batch for batch in self.batches if needs_status(batch)]
+        for game_id, batches in group_by(pending, "game_id").items():
+            for chunk in chunks(batches, 100):
+                statuses = self._query_statuses(game_id, chunk)
+                if statuses is None:
+                    continue
+                by_merchant: dict[str, list[dict[str, Any]]] = {}
+                for status in statuses:
+                    by_merchant.setdefault(
+                        str(status.get("MerchantNo") or ""), []
+                    ).append(status)
+                for batch in chunk:
+                    found = by_merchant.get(batch["merchant_no"], [])
+                    if self._merge_batch_status(batch, found, now):
+                        dirty = True
+        return dirty
+
+    def _query_statuses(
+        self, game_id: str, chunk: list[dict[str, Any]]
+    ) -> list[dict[str, Any]] | None:
+        """查询一批批次的订单状态；接口失败时返回 None（本批下轮再查）。"""
+        try:
+            return self.client.query_order_status(
+                merchant_nos=[batch["merchant_no"] for batch in chunk],
+                game_id=game_id,
+            )
+        except ECOSteamAPIError as exc:
+            log.warning("查询批次状态失败（游戏 %s）: %s", game_id, exc)
+            return None
+
+    def _merge_batch_status(
+        self,
+        batch: dict[str, Any],
+        statuses: list[dict[str, Any]],
+        now: int,
+    ) -> bool:
+        """合并一批订单状态，返回批次是否有变化。"""
+        dirty = False
+        for status in statuses:
+            if merge_status(batch, status):
+                dirty = True
+        if batch["verify"]:
+            batch["verify"] = False
+            dirty = True
+        if not batch["resolved"] and (
+            statuses or now - batch["created_at"] >= self.resolve_after
+        ):
+            batch["resolved"] = True
+            dirty = True
+        return dirty
+
+    def _collect_adjustments(self) -> dict[str, dict[str, Any]]:
+        """按 PurchaseId 汇总本轮的成交 / 撤单回补记录。"""
+        groups: dict[str, dict[str, Any]] = {}
+        for batch in self.batches:
+            for order_num, record in batch["orders"].items():
+                state = record.get("state")
+                if state is None:
+                    continue
+                if not record.get("reserved") and state not in (UNPAID, CANCELLED):
+                    group = self._adjustment_group(groups, batch)
+                    group["reserve"].append((batch, order_num))
+                    group["record"].append((batch, order_num, record))
+                elif record.get("reserved") and not record.get("refilled") and state == CANCELLED:
+                    self._adjustment_group(groups, batch)["refill"].append(
+                        (batch, order_num)
+                    )
+        return groups
+
+    @staticmethod
+    def _adjustment_group(
+        groups: dict[str, dict[str, Any]], batch: Mapping[str, Any]
+    ) -> dict[str, Any]:
+        return groups.setdefault(
+            batch["purchase_id"],
+            {"batch": batch, "reserve": [], "refill": [], "record": []},
+        )
+
+    def _apply_adjustments(self, purchase_id: str, group: dict[str, Any]) -> bool:
+        """按成交 / 回补数量调整求购单，返回是否改动了状态文件。"""
+        reserve, refill = group["reserve"], group["refill"]
+        delta = len(refill) - len(reserve)
+        for batch, order_num, record in group["record"]:
+            self._record_order(batch, order_num, record)
+
+        if delta == 0 or not self.live:
+            if delta != 0:
+                log.info(
+                    "[dry run] 求购 %s 数量将 %+d（新成交 %d，撤单回补 %d）",
+                    purchase_id, delta, len(reserve), len(refill),
+                )
+            self._mark_adjusted(reserve, refill)
+            return True
+
+        try:
+            new_id = self._adjust_purchase(purchase_id, delta, group["batch"])
+        except ECOSteamAPIError as exc:
+            log.warning("调整求购 %s 数量失败，下轮重试: %s", purchase_id, exc)
+            return False
+
+        self._mark_adjusted(reserve, refill)
+        if new_id != purchase_id:
+            self._replace_purchase_id(purchase_id, new_id)
+        return True
+
+    @staticmethod
+    def _mark_adjusted(
+        reserve: list[tuple[dict[str, Any], str]],
+        refill: list[tuple[dict[str, Any], str]],
+    ) -> None:
+        for batch, order_num in reserve:
+            batch["orders"][order_num]["reserved"] = True
+        for batch, order_num in refill:
+            batch["orders"][order_num]["refilled"] = True
 
     def _adjust_purchase(
         self, purchase_id: str, delta: int, batch: Mapping[str, Any]
@@ -931,7 +982,7 @@ class AutoBuy:
                 batch["purchase_id"] = new_id
 
     def _record_order(
-        self, batch: Mapping[str, Any], order_num: str, record: Dict[str, Any]
+        self, batch: Mapping[str, Any], order_num: str, record: dict[str, Any]
     ) -> None:
         """把已付款的订单写入 snipe_history.json（每单只记一次）。"""
         if record.get("recorded"):
@@ -979,7 +1030,7 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def main(argv: Optional[List[str]] = None) -> int:
+def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
 
